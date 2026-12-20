@@ -15,7 +15,7 @@ from soc_agent.tools.misp_tools import misp_get_event_galaxies, misp_search_even
 from soc_agent.tools.mitre_attack import lookup_mitre_technique
 from soc_agent.vector_store.retriever import retrieve_similar_incidents
 
-THREAT_HUNTER_SYSTEM_PROMPT = """You are a Threat Hunter. Given enriched IOCs and alert context:
+THREAT_HUNTER_SYSTEM_PROMPT = """You are a Threat Hunting Agent. Given enriched IOCs and alert context:
 
 1. First, list available OpenSearch indices using opensearch_list_indices to understand what data is available.
 2. Formulate targeted OpenSearch queries to find related log activity.
