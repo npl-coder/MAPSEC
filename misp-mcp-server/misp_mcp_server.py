@@ -46,6 +46,33 @@ def _delete(path: str, timeout: int = 30) -> dict:
     return r.json() if r.content else {}
 
 
+def _records(data: Any, key: str) -> list[dict]:
+    """Normalize a MISP response into a flat list of record dicts.
+
+    MISP wraps results inconsistently depending on endpoint and version, e.g.:
+      [{"Feed": {...}}, ...]                  (/feeds/index, /galaxy_clusters/index)
+      {"response": {"Attribute": [...]}}      (/attributes/search, /attributes/restSearch)
+      {"response": [{"Attribute": {...}}]}    (older versions)
+      {"Tag": [...]}                          (/tags/index)
+      [{...}, ...]                            (already flat)
+    """
+    if isinstance(data, dict) and "response" in data:
+        data = data["response"]
+    if isinstance(data, dict) and key in data:
+        data = data[key]
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        return []
+    out = []
+    for item in data:
+        if isinstance(item, dict):
+            inner = item.get(key, item)
+            if isinstance(inner, dict):
+                out.append(inner)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Tool definitions
 # ---------------------------------------------------------------------------
@@ -280,8 +307,7 @@ TOOLS: list[types.Tool] = [
 def _run_get_malicious_ips() -> dict:
     data = _get("/attributes/search/type:ip-dst/to_ids:1")
     ips = {}
-    for item in data.get("response", []):
-        attr = item.get("Attribute", {})
+    for attr in _records(data, "Attribute"):
         v = attr.get("value")
         if v:
             ips[v] = {"event_id": attr.get("event_id"), "comment": attr.get("comment", "")}
@@ -291,8 +317,7 @@ def _run_get_malicious_ips() -> dict:
 def _run_get_malicious_domains() -> dict:
     data = _get("/attributes/search/type:domain/to_ids:1")
     domains = {}
-    for item in data.get("response", []):
-        attr = item.get("Attribute", {})
+    for attr in _records(data, "Attribute"):
         v = attr.get("value")
         if v:
             domains[v] = {"event_id": attr.get("event_id"), "comment": attr.get("comment", "")}
@@ -304,15 +329,10 @@ def _run_get_malicious_hashes(hash_type: str = "all") -> dict:
     t = types_map.get((hash_type or "all").lower())
     if t:
         data = _get(f"/attributes/search/type:{t}/to_ids:1")
-        raw = data.get("response", [])
     else:
         data = _post("/attributes/restSearch", {"returnFormat": "json", "to_ids": True, "type": ["md5", "sha1", "sha256"], "limit": 200})
-        raw = data.get("response", []) if isinstance(data.get("response"), list) else []
     hashes_list = []
-    for item in raw:
-        attr = item.get("Attribute", item) if isinstance(item, dict) else item
-        if not isinstance(attr, dict):
-            continue
+    for attr in _records(data, "Attribute"):
         v = attr.get("value")
         if v:
             hashes_list.append({"value": v, "type": attr.get("type"), "event_id": attr.get("event_id")})
@@ -322,8 +342,7 @@ def _run_get_malicious_hashes(hash_type: str = "all") -> dict:
 def _run_search_ip(ip: str) -> dict:
     data = _get(f"/attributes/search/value:{ip}")
     findings = []
-    for item in data.get("response", []):
-        attr = item.get("Attribute", {})
+    for attr in _records(data, "Attribute"):
         if attr.get("value") == ip:
             findings.append({"event_id": attr.get("event_id"), "type": attr.get("type"), "to_ids": bool(attr.get("to_ids")), "comment": attr.get("comment", "")})
     return {"ip": ip, "is_malicious": any(f.get("to_ids") for f in findings), "findings": findings}
@@ -335,8 +354,7 @@ def _run_search_attribute(value: str, attr_type: str | None = None) -> dict:
         path += f"/type:{attr_type}"
     data = _get(path)
     results = []
-    for item in data.get("response", []):
-        attr = item.get("Attribute", {})
+    for attr in _records(data, "Attribute"):
         results.append({"event_id": attr.get("event_id"), "id": attr.get("id"), "type": attr.get("type"), "value": attr.get("value"), "to_ids": bool(attr.get("to_ids")), "comment": attr.get("comment", "")})
     return {"value": value, "count": len(results), "attributes": results}
 
@@ -344,8 +362,7 @@ def _run_search_attribute(value: str, attr_type: str | None = None) -> dict:
 def _run_get_threat_details(ip: str) -> dict:
     data = _get(f"/attributes/search/value:{ip}")
     threat_info = []
-    for item in data.get("response", []):
-        attr = item.get("Attribute", {})
+    for attr in _records(data, "Attribute"):
         if attr.get("value") != ip:
             continue
         eid = attr.get("event_id")
@@ -472,18 +489,14 @@ def _run_list_tags(search: str | None = None, limit: int = 100) -> dict:
     if search:
         path += f"/searchall:{search}"
     data = _get(path)
-    tags = data if isinstance(data, list) else data.get("response", data.get("Tag", [])) or []
-    if not isinstance(tags, list):
-        tags = [tags]
-    return {"tags": [t.get("name", t) if isinstance(t, dict) else t for t in tags[:limit]], "count": len(tags)}
+    tags = _records(data, "Tag")
+    return {"tags": [t.get("name") for t in tags[:limit]], "count": len(tags)}
 
 
 def _run_list_feeds() -> dict:
     data = _get("/feeds/index")
-    feeds = data if isinstance(data, list) else data.get("response", data.get("Feed", [])) or []
-    if not isinstance(feeds, list):
-        feeds = [feeds]
-    return {"feeds": [{"id": f.get("id"), "name": f.get("name"), "provider": f.get("provider"), "enabled": f.get("enabled")} if isinstance(f, dict) else f for f in feeds], "count": len(feeds)}
+    feeds = _records(data, "Feed")
+    return {"feeds": [{"id": f.get("id"), "name": f.get("name"), "provider": f.get("provider"), "enabled": f.get("enabled")} for f in feeds], "count": len(feeds)}
 
 
 def _run_list_galaxy_clusters(galaxy: str | None = None, limit: int = 50) -> dict:
@@ -491,10 +504,8 @@ def _run_list_galaxy_clusters(galaxy: str | None = None, limit: int = 50) -> dic
     if galaxy:
         path += f"/searchall:{galaxy}"
     data = _get(path)
-    clusters = data if isinstance(data, list) else data.get("response", data.get("GalaxyCluster", [])) or []
-    if not isinstance(clusters, list):
-        clusters = [clusters]
-    return {"clusters": [{"id": c.get("id"), "value": c.get("value"), "description": c.get("description")} if isinstance(c, dict) else c for c in clusters[:limit]], "count": len(clusters)}
+    clusters = _records(data, "GalaxyCluster")
+    return {"clusters": [{"id": c.get("id"), "value": c.get("value"), "description": c.get("description")} for c in clusters[:limit]], "count": len(clusters)}
 
 
 def _run_get_event_galaxies(event_id: str) -> dict:

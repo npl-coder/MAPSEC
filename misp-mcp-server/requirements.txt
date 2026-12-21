@@ -1,6 +1,6 @@
 # Requirements for MISP MCP Server
 # MCP (Model Context Protocol) server framework
-mcp>=1.0.0
+mcp>=1.0.0,<2  # server uses the 1.x decorator API (list_tools/call_tool)
 
 # Requests library for HTTP API calls to MISP
 requests
